@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Super Ever - Diagnóstico de cámara</title><link rel="stylesheet" href="estilo.css?v=4">
+<style>pre { background:#fff; border:1px solid var(--linea); border-radius:10px; padding:12px; font-size:13px; white-space:pre-wrap; }</style>
+</head>
+<body>
+<main>
+  <h1>Diagnóstico de cámara</h1>
+  <p class="nota">Dura cerca de un minuto. Apuntá a un producto y no cambiés de pantalla.</p>
+  <button id="iniciar" class="principal">Iniciar prueba</button>
+  <div id="camara"><video id="video" playsinline muted></video></div>
+  <p id="aviso" role="status"></p>
+  <pre id="salida" hidden></pre>
+  <button id="copiar" class="principal" hidden>Copiar resultado</button>
+</main>
+<script>
+// Prueba una cosa a la vez para saber cual pone lenta la camara.
+const PRUEBAS = [
+  { nombre: "1. Solo camara 1080", alto: 1080 },
+  { nombre: "2. 1080 + zoom", alto: 1080, zoom: true },
+  { nombre: "3. 1080 + lectura", alto: 1080, leer: true },
+  { nombre: "4. 720 + lectura", alto: 720, leer: true },
+  { nombre: "5. 480 + lectura", alto: 480, leer: true },
+];
+const SEGUNDOS = 10;
+const $ = (id) => document.getElementById(id), video = $("video");
+const lienzo = document.createElement("canvas"), pincel = lienzo.getContext("2d", { willReadFrequently: true });
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+const promedio = (l) => (l.length ? Math.round(l.reduce((a, b) => a + b, 0) / l.length) : "-");
+let lector = null;
+
+function leer(imagen) {
+  if (!lector) lector = new Worker("lector.js?v=4");
+  return new Promise((ok, mal) => {
+    lector.onmessage = ({ data }) => data.error ? mal(new Error(data.error)) : ok(data.codigo);
+    lector.onerror = () => mal(new Error("no cargo lector.js"));
+    lector.postMessage({ id: 0, pixeles: imagen.data.buffer, ancho: imagen.width, alto: imagen.height, contraste: true }, [imagen.data.buffer]);
+  });
+}
+
+async function probar(p) {
+  const anchos = { 1080: 1920, 720: 1280, 480: 640 };
+  const flujo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: anchos[p.alto] }, height: { ideal: p.alto }, frameRate: { ideal: 30, max: 30 } } });
+  const pista = flujo.getVideoTracks()[0];
+  let activo = true;
+  try {
+    video.srcObject = flujo; await video.play();
+    const puede = pista.getCapabilities ? pista.getCapabilities() : {};
+    if (p.zoom && puede.zoom) await pista.applyConstraints({ advanced: [{ zoom: Math.min(2, puede.zoom.max) }] }).catch(() => {});
+    // Contamos por separado lo que entrega la camara y lo que dibuja la pantalla, segundo a segundo.
+    const camara = Array(SEGUNDOS).fill(0), pantalla = Array(SEGUNDOS).fill(0), recorte = [], lectura = [];
+    const inicio = performance.now(), segundo = () => Math.floor((performance.now() - inicio) / 1000);
+    const sumar = (lista) => { const s = segundo(); if (activo && s < SEGUNDOS) lista[s]++; };
+    const hayConteo = "requestVideoFrameCallback" in video;
+    if (hayConteo) { const c = () => { sumar(camara); if (activo) video.requestVideoFrameCallback(c); }; video.requestVideoFrameCallback(c); }
+    const d = () => { sumar(pantalla); if (activo) requestAnimationFrame(d); }; requestAnimationFrame(d);
+    while (segundo() < SEGUNDOS) {
+      if (!p.leer) { await esperar(200); continue; }
+      const t0 = performance.now(), w = video.videoWidth, h = Math.round(video.videoHeight / 3);
+      lienzo.width = w; lienzo.height = h;
+      pincel.drawImage(video, 0, h, w, h, 0, 0, w, h);
+      const imagen = pincel.getImageData(0, 0, w, h), t1 = performance.now();
+      await leer(imagen);
+      const t2 = performance.now(); recorte.push(t1 - t0); lectura.push(t2 - t1);
+      await esperar(Math.max(80, t2 - t0));
+    }
+    const mitad = SEGUNDOS / 2;
+    return [`${p.nombre} (${video.videoWidth}x${video.videoHeight})`,
+      `   camara: ${hayConteo ? camara.join(" ") : "no se puede medir"}`,
+      `   pantalla: ${pantalla.join(" ")}`,
+      ...(p.leer ? [`   recorte ms: ${promedio(recorte.slice(0, recorte.length / 2))} -> ${promedio(recorte.slice(recorte.length / 2))}`,
+                    `   lectura ms: ${promedio(lectura.slice(0, lectura.length / 2))} -> ${promedio(lectura.slice(lectura.length / 2))}`] : [])].join("\n");
+  } finally { activo = false; pista.stop(); video.srcObject = null; }
+}
+
+$("iniciar").onclick = async () => {
+  $("iniciar").disabled = true; $("copiar").hidden = true; $("salida").hidden = false;
+  let nativo = "no";
+  try { if ("BarcodeDetector" in window) nativo = (await BarcodeDetector.getSupportedFormats()).includes("ean_13") ? "si" : "no"; } catch {}
+  $("salida").textContent = `${navigator.userAgent}\nnucleos: ${navigator.hardwareConcurrency || "?"} | memoria: ${navigator.deviceMemory || "?"} GB | lector propio: ${nativo}\n(cuadros en cada segundo)\n`;
+  for (const p of PRUEBAS) {
+    $("aviso").textContent = `Probando ${p.nombre}…`;
+    try { $("salida").textContent += "\n" + await probar(p) + "\n"; }
+    catch (e) { $("salida").textContent += `\n${p.nombre}\n   ERROR: ${e.name} ${e.message}\n`; if (e.name === "NotAllowedError") break; }
+    await esperar(800);
+  }
+  $("aviso").textContent = "Listo. Copiá el resultado o tomale una captura.";
+  $("copiar").hidden = false; $("iniciar").disabled = false;
+};
+$("copiar").onclick = async () => {
+  try { await navigator.clipboard.writeText($("salida").textContent); $("aviso").textContent = "Copiado."; }
+  catch { $("aviso").textContent = "No se pudo copiar. Tomale una captura."; }
+};
+</script>
+</body>
+</html>
