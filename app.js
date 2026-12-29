@@ -68,7 +68,7 @@ let lector = null, siguienteId = 0;
 const esperando = new Map();
 function leerImagen(imagen, contraste) {
   if (!lector) {
-    lector = new Worker("lector.js?v=4");
+    lector = new Worker("lector.js?v=5");
     lector.onmessage = ({ data }) => {
       const e = esperando.get(data.id); esperando.delete(data.id);
       if (e) data.error ? e.reject(new Error(data.error)) : e.resolve(data.codigo);
@@ -137,9 +137,11 @@ async function ajustarCamara(pista) {
     await poner({ zoom: Number(z.value) });
   }
 
-  let encendida = false;
+  let encendida = false, tocoLuz = false;
+  const ponerLuz = async (si) => { encendida = si; await poner({ torch: si }); $("luz").textContent = si ? "Apagar luz" : "Encender luz"; };
   $("luz").hidden = !puede.torch; $("luz").textContent = "Encender luz";
-  $("luz").onclick = async () => { encendida = !encendida; await poner({ torch: encendida }); $("luz").textContent = encendida ? "Apagar luz" : "Encender luz"; };
+  $("luz").onclick = () => { tocoLuz = true; return ponerLuz(!encendida); };
+  vigilar(pista, puede, poner, () => !tocoLuz && !encendida && puede.torch, ponerLuz);
 
   const camaras = (await navigator.mediaDevices.enumerateDevices())
     .filter((d) => d.kind === "videoinput" && !/front|frontal|delantera|user/i.test(d.label));
@@ -153,6 +155,45 @@ async function ajustarCamara(pista) {
     try { await abrirCamara(siguiente); avisar("Cámara cambiada. Probá de nuevo."); } catch (e) { fallo(e); }
     $("otra").disabled = false;
   };
+}
+
+// Con poca luz, algunos Android alargan cada foto para aclarar la imagen y el
+// video cae a 4 o 5 cuadros por segundo. Aqui medimos y corregimos, paso a paso.
+async function vigilar(pista, puede, poner, puedeLuz, ponerLuz) {
+  const video = $("video"), viva = () => transmision && transmision.getVideoTracks()[0] === pista;
+  if (!("requestVideoFrameCallback" in video)) return;
+  let cuadros = 0, paso = "normal", historia = [];
+  const contar = () => { cuadros++; if (viva()) video.requestVideoFrameCallback(contar); };
+  video.requestVideoFrameCallback(contar);
+
+  const pasos = [];
+  if ((puede.exposureMode || []).includes("manual") && puede.exposureTime) pasos.push(["exposicion fija", async () => {
+    // exposureTime va en unidades de 0.1 ms: 200 = 20 ms, suficiente para 30 cuadros por segundo.
+    const antes = pista.getSettings(), limitar = (n, r) => Math.max(r.min, Math.min(r.max, n));
+    const tiempo = limitar(200, puede.exposureTime), ajuste = { exposureMode: "manual", exposureTime: tiempo };
+    // Menos tiempo es menos luz: se compensa subiendo la sensibilidad (ISO).
+    if (puede.iso) ajuste.iso = Math.round(limitar(Math.min(3200, (antes.iso || 400) * Math.max(1, (antes.exposureTime || 800) / tiempo)), puede.iso));
+    await poner(ajuste);
+  }]);
+  if (puede.torch) pasos.push(["luz", async () => {
+    if ((puede.exposureMode || []).includes("continuous")) await poner({ exposureMode: "continuous" });
+    if (puedeLuz()) await ponerLuz(true);
+  }]);
+
+  while (viva()) {
+    cuadros = 0; await new Promise((r) => setTimeout(r, 1000));
+    if (!viva()) return;
+    historia.push(cuadros);
+    if (location.search.includes("prueba")) {
+      const v = pista.getSettings();
+      $("medidas").textContent = `v5 | ${paso} | exp ${v.exposureTime || "?"} (${puede.exposureTime ? puede.exposureTime.min + "-" + puede.exposureTime.max : "no"}) iso ${v.iso || "?"} (${puede.iso ? puede.iso.min + "-" + puede.iso.max : "no"}) luz ${puede.torch ? "si" : "no"}\ncamara: ${historia.slice(-25).join(" ")}`;
+    }
+    if (cuadros < 15 && pasos.length) {
+      const [nombre, aplicar] = pasos.shift();
+      paso = nombre; historia.push(`[${nombre}]`);
+      await aplicar(); await new Promise((r) => setTimeout(r, 1000)); // darle tiempo de hacer efecto
+    }
+  }
 }
 
 function fallo(e) {
