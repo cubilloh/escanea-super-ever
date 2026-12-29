@@ -14,19 +14,24 @@ const colones = (n) => "₡" + Math.round(n).toString().replace(/\B(?=(\d{3})+$)
 const totalPedido = (lineas) => lineas.reduce((s, l) => s + l.producto.precio * l.cantidad, 0);
 
 // ---- Mensaje de WhatsApp ----
-// La ultima linea (PEDIDO:...) es la que entiende la pagina de caja.
+// El enlace del final abre la pagina de caja con el pedido ya cargado.
+// Lo que va despues del # no se envia a ningun servidor: solo lo lee la pagina.
 function crearMensaje(nombre, lineas) {
   const detalle = lineas.map((l) => `${l.cantidad} x ${l.producto.nombre} - ${colones(l.producto.precio * l.cantidad)}`);
-  const codigo = lineas.map((l) => `${l.producto.codigo}x${l.cantidad}`).join(",");
-  return [`Pedido de: ${nombre}`, "", ...detalle, "", `Total aproximado: ${colones(totalPedido(lineas))}`, "", `PEDIDO:${codigo}`].join("\n");
+  const codigo = lineas.map((l) => `${l.producto.codigo}x${l.cantidad}`).join("-");
+  const cliente = encodeURIComponent(nombre).replace(/[!'()*.~]/g, (c) => "%" + c.charCodeAt(0).toString(16));
+  const enlace = new URL(`caja.html#pedido=${codigo}&cliente=${cliente}`, location.href);
+  return [`Pedido de: ${nombre}`, "", ...detalle, "", `Total aproximado: ${colones(totalPedido(lineas))}`, "", `Para uso del súper: ${enlace}`].join("\n");
 }
 
 function leerMensaje(texto) {
-  const encontrado = texto.match(/PEDIDO:\s*([\dx,]+)/i);
+  const encontrado = texto.match(/PEDIDO[:=]\s*([\dx,-]+)/i);
   if (!encontrado) return null;
-  const nombre = (texto.match(/Pedido de:[ \t]*(.*)/i) || [])[1] || "";
+  let nombre = (texto.match(/Pedido de:[ \t]*(.*)/i) || [])[1] || "";
+  const enEnlace = texto.match(/&cliente=([^&\s]*)/);
+  if (!nombre && enEnlace) try { nombre = decodeURIComponent(enEnlace[1]); } catch {}
   const lineas = [], desconocidos = [];
-  for (const parte of encontrado[1].split(",").filter(Boolean)) {
+  for (const parte of encontrado[1].split(/[,-]/).filter(Boolean)) {
     const [codigo, cantidad] = parte.toLowerCase().split("x");
     const producto = buscarCodigo(codigo);
     const n = Number(cantidad);

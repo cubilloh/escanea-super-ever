@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Super Ever - Escaneá tu pedido</title><link rel="stylesheet" href="estilo.css">
+<title>Super Ever - Escaneá tu pedido</title><link rel="stylesheet" href="estilo.css?v=3">
 </head>
 <body>
 <main>
@@ -10,9 +10,15 @@
   <p class="nota">Escaneá lo que se te está acabando y mandanos el pedido.</p>
   <button id="escanear" class="principal">Escanear producto</button>
   <div id="camara" hidden><video id="video" playsinline muted></video></div>
+  <div id="controles" hidden>
+    <label id="cajaZoom" hidden>Zoom <input id="zoom" type="range"></label>
+    <button id="luz" hidden>Encender luz</button>
+    <button id="otra" hidden>Cambiar cámara</button>
+  </div>
+  <label class="boton" id="botonFoto">Tomar foto del código<input id="foto" type="file" accept="image/*" capture="environment"></label>
   <p id="aviso" role="status"></p>
 
-  <label for="buscar">O buscalo por nombre</label>
+  <label for="buscar">O buscalo por nombre o número</label>
   <input id="buscar" type="search" placeholder="Ej.: clover 900" autocomplete="off">
   <ul id="resultados"></ul>
 
@@ -30,7 +36,7 @@
 </main>
 <script src="lib/barcode-detector.js"></script>
 <script src="productos.js"></script>
-<script src="comun.js"></script>
-<script src="app.js"></script>
+<script src="comun.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

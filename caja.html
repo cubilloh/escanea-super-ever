@@ -2,12 +2,13 @@
 <html lang="es">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Super Ever - Caja</title><link rel="stylesheet" href="estilo.css">
+<title>Super Ever - Caja</title><link rel="stylesheet" href="estilo.css?v=3">
 </head>
 <body>
 <main>
   <h1>Caja: pedido a Invefacon</h1>
-  <label for="mensaje">Pegá aquí el mensaje de WhatsApp completo</label>
+  <p class="nota">Tocá el enlace del pedido en WhatsApp y el CSV se descarga solo.</p>
+  <label for="mensaje">O pegá aquí el mensaje de WhatsApp completo</label>
   <textarea id="mensaje" rows="7"></textarea>
   <p id="aviso" role="status"></p>
   <h2 id="cliente"></h2>
@@ -18,12 +19,14 @@
   </div>
 </main>
 <script src="productos.js"></script>
-<script src="comun.js"></script>
+<script src="comun.js?v=3"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 let pedido = null;
-$("mensaje").oninput = () => {
-  pedido = leerMensaje($("mensaje").value);
+$("mensaje").oninput = () => mostrar($("mensaje").value);
+
+function mostrar(texto) {
+  pedido = leerMensaje(texto);
   const lineas = pedido ? pedido.lineas : [];
   $("lista").replaceChildren(...lineas.map((l) => {
     const li = document.createElement("li"), d = document.createElement("div"), t = document.createElement("b");
@@ -34,16 +37,31 @@ $("mensaje").oninput = () => {
   $("total").textContent = colones(totalPedido(lineas));
   $("descargar").disabled = !lineas.length;
   $("aviso").className = "error";
-  $("aviso").textContent = !$("mensaje").value.trim() ? "" : !pedido ? "Falta la última línea del mensaje, la que empieza con PEDIDO:"
+  $("aviso").textContent = !texto.trim() ? "" : !pedido ? "Falta el enlace del final del mensaje. Copialo completo."
     : pedido.desconocidos.length ? `Agregá a mano, no están en la lista: ${pedido.desconocidos.join(", ")}` : "";
-};
-$("descargar").onclick = () => {
+}
+
+function descargar() {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([crearCSV(pedido.lineas)], { type: "text/csv" }));
   const cliente = pedido.nombre.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 30);
   a.download = `Pedido_${cliente}_${new Date().toISOString().slice(0, 19).replace(/\D/g, "")}.csv`;
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-};
+}
+$("descargar").onclick = descargar;
+
+// Si se abrio desde el enlace de WhatsApp, cargar el pedido y bajar el CSV de una vez.
+// Si algun producto no esta en la lista, NO baja solo: primero hay que verlo.
+function desdeEnlace() {
+  if (!location.hash.includes("pedido=")) return;
+  $("mensaje").value = ""; mostrar(location.hash);
+  if (pedido && pedido.lineas.length && !pedido.desconocidos.length) {
+    descargar();
+    $("aviso").className = ""; $("aviso").textContent = "CSV descargado. Ya podés importarlo en Invefacon.";
+  }
+}
+window.addEventListener("hashchange", desdeEnlace);
+desdeEnlace();
 </script>
 </body>
 </html>
