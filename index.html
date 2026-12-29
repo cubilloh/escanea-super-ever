@@ -2,14 +2,14 @@
 <html lang="es">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Super Ever - Escaneá tu pedido</title><link rel="stylesheet" href="estilo.css?v=5">
+<title>Super Ever - Escaneá tu pedido</title><link rel="stylesheet" href="estilo.css?v=6">
 </head>
 <body>
 <main>
   <h1>Super Ever</h1>
   <p class="nota">Escaneá lo que se te está acabando y mandanos el pedido.</p>
   <button id="escanear" class="principal">Escanear producto</button>
-  <div id="camara" hidden><video id="video" playsinline muted></video></div>
+  <div id="camara" hidden><video id="video" playsinline muted></video><canvas id="congelada" hidden></canvas></div>
   <div id="controles" hidden>
     <label id="cajaZoom" hidden>Zoom <input id="zoom" type="range"></label>
     <button id="luz" hidden>Encender luz</button>
@@ -36,7 +36,7 @@
   <p class="nota">Confirmamos precio y existencias antes de entregar.</p>
 </main>
 <script src="productos.js"></script>
-<script src="comun.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="comun.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

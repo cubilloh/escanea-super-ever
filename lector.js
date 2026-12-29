@@ -17,14 +17,16 @@ async function crearDetector() {
 const detectorListo = crearDetector();
 
 // Pasa la imagen a grises y separa mas lo claro de lo oscuro: ayuda con codigos borrosos.
-// Parte del brillo promedio, para que tambien sirva con imagenes oscuras.
+// El punto medio va entre lo mas claro y lo mas oscuro: asi tambien sirve con poca luz.
 function masContraste(d) {
-  let suma = 0, n = 0;
-  for (let i = 0; i < d.length; i += 64) { suma += d[i + 1]; n++; }
-  const medio = suma / n;
+  const muestra = [];
+  for (let i = 0; i < d.length; i += 256) muestra.push(d[i + 1]);
+  muestra.sort((a, b) => a - b);
+  const oscuro = muestra[Math.floor(muestra.length * 0.02)], claro = muestra[Math.floor(muestra.length * 0.98)];
+  const medio = (oscuro + claro) / 2, fuerza = Math.min(6, Math.max(2, 255 / (claro - oscuro + 1)));
   for (let i = 0; i < d.length; i += 4) {
     const gris = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2];
-    d[i] = d[i + 1] = d[i + 2] = (gris - medio) * 2 + 128; // el navegador limita a 0-255
+    d[i] = d[i + 1] = d[i + 2] = (gris - medio) * fuerza + 128; // el navegador limita a 0-255
   }
 }
 

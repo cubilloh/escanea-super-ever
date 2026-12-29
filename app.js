@@ -59,6 +59,8 @@ $("buscar").oninput = () => {
 };
 
 // ---- 4. Escaner ----
+// sesion cambia cada vez que se cierra la camara; sirve para cancelar lo pendiente.
+let sesion = 0, reabriendo = false, zoomElegido = 2, luzEncendida = false, ultimaLectura = 0;
 let transmision = null, ultimo = "", vistoEn = 0;
 const lienzo = document.createElement("canvas");
 const pincel = lienzo.getContext("2d", { willReadFrequently: true });
@@ -68,7 +70,7 @@ let lector = null, siguienteId = 0;
 const esperando = new Map();
 function leerImagen(imagen, contraste) {
   if (!lector) {
-    lector = new Worker("lector.js?v=5");
+    lector = new Worker("lector.js?v=6");
     lector.onmessage = ({ data }) => {
       const e = esperando.get(data.id); esperando.delete(data.id);
       if (e) data.error ? e.reject(new Error(data.error)) : e.resolve(data.codigo);
@@ -99,6 +101,7 @@ function alLeer(codigo) {
 }
 
 function detener() {
+  sesion++; reabriendo = false; luzEncendida = false;
   if (transmision) transmision.getTracks().forEach((t) => t.stop());
   transmision = null; $("camara").hidden = $("controles").hidden = true; $("escanear").textContent = "Escanear producto";
 }
@@ -132,16 +135,16 @@ async function ajustarCamara(pista) {
     const z = $("zoom");
     z.min = puede.zoom.min; z.max = Math.min(puede.zoom.max, 5); z.step = puede.zoom.step || 0.1;
     // Con zoom 2x se puede alejar el celular, y asi la camara logra enfocar.
-    z.value = Math.min(2, puede.zoom.max);
-    z.oninput = () => poner({ zoom: Number(z.value) });
+    z.value = Math.min(zoomElegido, puede.zoom.max);
+    z.oninput = () => { zoomElegido = Number(z.value); return poner({ zoom: zoomElegido }); };
     await poner({ zoom: Number(z.value) });
   }
 
-  let encendida = false, tocoLuz = false;
-  const ponerLuz = async (si) => { encendida = si; await poner({ torch: si }); $("luz").textContent = si ? "Apagar luz" : "Encender luz"; };
-  $("luz").hidden = !puede.torch; $("luz").textContent = "Encender luz";
-  $("luz").onclick = () => { tocoLuz = true; return ponerLuz(!encendida); };
-  vigilar(pista, puede, poner, () => !tocoLuz && !encendida && puede.torch, ponerLuz);
+  const ponerLuz = async (si) => { luzEncendida = si; await poner({ torch: si }); $("luz").textContent = si ? "Apagar luz" : "Encender luz"; };
+  $("luz").hidden = !puede.torch;
+  $("luz").onclick = () => ponerLuz(!luzEncendida);
+  if (puede.torch) await ponerLuz(luzEncendida);
+  vigilar(pista);
 
   const camaras = (await navigator.mediaDevices.enumerateDevices())
     .filter((d) => d.kind === "videoinput" && !/front|frontal|delantera|user/i.test(d.label));
@@ -157,43 +160,43 @@ async function ajustarCamara(pista) {
   };
 }
 
-// Con poca luz, algunos Android alargan cada foto para aclarar la imagen y el
-// video cae a 4 o 5 cuadros por segundo. Aqui medimos y corregimos, paso a paso.
-async function vigilar(pista, puede, poner, puedeLuz, ponerLuz) {
+// En algunos celulares el video arranca bien y a los pocos segundos se va frenando.
+// Al reabrir la camara vuelve a ir fluido: medimos la velocidad y la reabrimos a tiempo.
+async function vigilar(pista) {
   const video = $("video"), viva = () => transmision && transmision.getVideoTracks()[0] === pista;
   if (!("requestVideoFrameCallback" in video)) return;
-  let cuadros = 0, paso = "normal", historia = [];
+  let cuadros = 0, mejor = 0;
   const contar = () => { cuadros++; if (viva()) video.requestVideoFrameCallback(contar); };
   video.requestVideoFrameCallback(contar);
-
-  const pasos = [];
-  if ((puede.exposureMode || []).includes("manual") && puede.exposureTime) pasos.push(["exposicion fija", async () => {
-    // exposureTime va en unidades de 0.1 ms: 200 = 20 ms, suficiente para 30 cuadros por segundo.
-    const antes = pista.getSettings(), limitar = (n, r) => Math.max(r.min, Math.min(r.max, n));
-    const tiempo = limitar(200, puede.exposureTime), ajuste = { exposureMode: "manual", exposureTime: tiempo };
-    // Menos tiempo es menos luz: se compensa subiendo la sensibilidad (ISO).
-    if (puede.iso) ajuste.iso = Math.round(limitar(Math.min(3200, (antes.iso || 400) * Math.max(1, (antes.exposureTime || 800) / tiempo)), puede.iso));
-    await poner(ajuste);
-  }]);
-  if (puede.torch) pasos.push(["luz", async () => {
-    if ((puede.exposureMode || []).includes("continuous")) await poner({ exposureMode: "continuous" });
-    if (puedeLuz()) await ponerLuz(true);
-  }]);
-
   while (viva()) {
-    cuadros = 0; await new Promise((r) => setTimeout(r, 1000));
+    cuadros = 0; await new Promise((r) => setTimeout(r, 500));
     if (!viva()) return;
-    historia.push(cuadros);
-    if (location.search.includes("prueba")) {
-      const v = pista.getSettings();
-      $("medidas").textContent = `v5 | ${paso} | exp ${v.exposureTime || "?"} (${puede.exposureTime ? puede.exposureTime.min + "-" + puede.exposureTime.max : "no"}) iso ${v.iso || "?"} (${puede.iso ? puede.iso.min + "-" + puede.iso.max : "no"}) luz ${puede.torch ? "si" : "no"}\ncamara: ${historia.slice(-25).join(" ")}`;
-    }
-    if (cuadros < 15 && pasos.length) {
-      const [nombre, aplicar] = pasos.shift();
-      paso = nombre; historia.push(`[${nombre}]`);
-      await aplicar(); await new Promise((r) => setTimeout(r, 1000)); // darle tiempo de hacer efecto
-    }
+    const porSegundo = cuadros * 2;
+    mejor = Math.max(mejor, porSegundo); medir(porSegundo);
+    // Solo sirve reabrir si esta vez llego a ir bien. Si nunca fue rapida, no insistimos.
+    if (mejor >= 20 && porSegundo < 16) return reabrir(pista.getSettings().deviceId);
   }
+}
+
+const medidas = [];
+function medir(dato) {
+  medidas.push(dato);
+  if (location.search.includes("prueba")) $("medidas").textContent = `v6 camara: ${medidas.slice(-60).join(" ")}`;
+}
+
+async function reabrir(id) {
+  const mia = sesion, video = $("video"), foto = $("congelada");
+  reabriendo = true; medir("[reabre]");
+  // Dejar la ultima imagen puesta para que no parpadee en negro.
+  foto.width = video.videoWidth; foto.height = video.videoHeight;
+  foto.getContext("2d").drawImage(video, 0, 0); foto.hidden = false;
+  transmision.getTracks().forEach((t) => t.stop()); transmision = null;
+  await new Promise((r) => setTimeout(r, 250));
+  try {
+    if (mia === sesion) await abrirCamara(id);
+    if (mia !== sesion) return detener(); // la persona cerro la camara mientras tanto
+  } catch (e) { if (mia === sesion) fallo(e); }
+  finally { if (mia === sesion) reabriendo = false; foto.hidden = true; }
 }
 
 function fallo(e) {
@@ -202,7 +205,8 @@ function fallo(e) {
 }
 
 $("escanear").onclick = async () => {
-  if (transmision) { detener(); return avisar(""); }
+  if (transmision || reabriendo) { detener(); return avisar(""); }
+  ultimaLectura = Date.now();
   $("escanear").disabled = true; avisar("Abriendo la cámara…");
   let guardada = null;
   try { guardada = localStorage.getItem("camara"); } catch {}
@@ -235,7 +239,7 @@ function recortar(video, modo) {
 }
 
 async function leerCuadros(mia) {
-  let turno = 0, dudoso = "", ultimaLectura = Date.now();
+  let turno = 0, dudoso = "";
   while (transmision === mia) {
     const inicio = performance.now();
     try {
@@ -279,7 +283,7 @@ $("foto").onchange = async () => {
   } catch (e) { console.error(e); avisar("No se pudo leer la foto. Buscá el producto por nombre.", true); }
   $("foto").value = "";
 };
-document.addEventListener("visibilitychange", () => { if (document.hidden && transmision) { detener(); avisar(""); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden && (transmision || reabriendo)) { detener(); avisar(""); } });
 
 // ---- 5. Enviar ----
 $("nombre").oninput = guardar;
