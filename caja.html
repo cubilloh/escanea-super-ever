@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Super Ever - Caja</title><link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<main>
+  <h1>Caja: pedido a Invefacon</h1>
+  <label for="mensaje">Pegá aquí el mensaje de WhatsApp completo</label>
+  <textarea id="mensaje" rows="7"></textarea>
+  <p id="aviso" role="status"></p>
+  <h2 id="cliente"></h2>
+  <ul id="lista"></ul>
+  <div class="pie">
+    <div class="total"><span>Total</span><span id="total">₡0</span></div>
+    <button id="descargar" class="principal" disabled>Descargar CSV para Invefacon</button>
+  </div>
+</main>
+<script src="productos.js"></script>
+<script src="comun.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+let pedido = null;
+$("mensaje").oninput = () => {
+  pedido = leerMensaje($("mensaje").value);
+  const lineas = pedido ? pedido.lineas : [];
+  $("lista").replaceChildren(...lineas.map((l) => {
+    const li = document.createElement("li"), d = document.createElement("div"), t = document.createElement("b");
+    d.className = "datos"; d.textContent = `${l.cantidad} x ${l.producto.nombre}`; t.textContent = colones(l.producto.precio * l.cantidad);
+    li.append(d, t); return li;
+  }));
+  $("cliente").textContent = lineas.length ? `Cliente: ${pedido.nombre || "sin nombre"}` : "";
+  $("total").textContent = colones(totalPedido(lineas));
+  $("descargar").disabled = !lineas.length;
+  $("aviso").className = "error";
+  $("aviso").textContent = !$("mensaje").value.trim() ? "" : !pedido ? "Falta la última línea del mensaje, la que empieza con PEDIDO:"
+    : pedido.desconocidos.length ? `Agregá a mano, no están en la lista: ${pedido.desconocidos.join(", ")}` : "";
+};
+$("descargar").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([crearCSV(pedido.lineas)], { type: "text/csv" }));
+  const cliente = pedido.nombre.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 30);
+  a.download = `Pedido_${cliente}_${new Date().toISOString().slice(0, 19).replace(/\D/g, "")}.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+</script>
+</body>
+</html>
