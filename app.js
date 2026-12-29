@@ -59,24 +59,32 @@ $("buscar").oninput = () => {
 };
 
 // ---- 4. Escaner ----
-let transmision = null, ultimo = "", vistoEn = 0, detectorListo = null;
+let transmision = null, ultimo = "", vistoEn = 0;
 const lienzo = document.createElement("canvas");
 const pincel = lienzo.getContext("2d", { willReadFrequently: true });
 
-async function crearDetector() {
-  const formats = ["ean_13", "ean_8", "upc_a"];
-  // Algunos celulares ya traen lector propio. Si no, usamos la libreria incluida.
-  try {
-    if ("BarcodeDetector" in window) {
-      const soportados = await window.BarcodeDetector.getSupportedFormats();
-      if (formats.every((f) => soportados.includes(f))) return new window.BarcodeDetector({ formats });
-    }
-  } catch {}
-  BarcodeDetectionAPI.prepareZXingModule({ overrides: { locateFile: (archivo, base) => archivo.endsWith(".wasm") ? "lib/zxing_reader.wasm" : base + archivo } });
-  return new BarcodeDetectionAPI.BarcodeDetector({ formats });
+// El analisis corre en lector.js, en otro hilo. Le mandamos una imagen y esperamos la respuesta.
+let lector = null, siguienteId = 0;
+const esperando = new Map();
+function leerImagen(imagen, contraste) {
+  if (!lector) {
+    lector = new Worker("lector.js?v=4");
+    lector.onmessage = ({ data }) => {
+      const e = esperando.get(data.id); esperando.delete(data.id);
+      if (e) data.error ? e.reject(new Error(data.error)) : e.resolve(data.codigo);
+    };
+    lector.onerror = () => {
+      esperando.forEach((e) => e.reject(new Error("fallo el lector"))); esperando.clear();
+      lector.terminate(); lector = null;
+    };
+  }
+  return new Promise((resolve, reject) => {
+    const id = siguienteId++, pixeles = imagen.data.buffer;
+    esperando.set(id, { resolve, reject });
+    // El segundo parametro ENTREGA la memoria al otro hilo en vez de copiarla.
+    lector.postMessage({ id, pixeles, ancho: imagen.width, alto: imagen.height, contraste }, [pixeles]);
+  });
 }
-// Se crea una sola vez y se reutiliza.
-const obtenerDetector = () => (detectorListo = detectorListo || crearDetector());
 
 function alLeer(codigo) {
   const ahora = Date.now();
@@ -100,7 +108,7 @@ function detener() {
 async function abrirCamara(id) {
   if (transmision) transmision.getTracks().forEach((t) => t.stop());
   transmision = null;
-  const calidad = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+  const calidad = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } };
   const pedir = (cual) => navigator.mediaDevices.getUserMedia({ video: { ...cual, ...calidad } });
   let nueva;
   try { nueva = await pedir(id ? { deviceId: { exact: id } } : { facingMode: "environment" }); }
@@ -109,7 +117,7 @@ async function abrirCamara(id) {
   $("video").srcObject = nueva; $("camara").hidden = $("controles").hidden = false;
   await $("video").play();
   await ajustarCamara(nueva.getVideoTracks()[0]);
-  leerCuadros(await obtenerDetector(), nueva);
+  leerCuadros(nueva);
 }
 
 // Enfoque continuo, zoom y luz: solo se activan si el celular los permite.
@@ -165,49 +173,45 @@ $("escanear").onclick = async () => {
   $("escanear").disabled = false;
 };
 
-// Pasa la imagen a grises y separa mas lo claro de lo oscuro: ayuda con codigos borrosos.
-function masContraste(c, x) {
-  const imagen = x.getImageData(0, 0, c.width, c.height), d = imagen.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const gris = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2];
-    d[i] = d[i + 1] = d[i + 2] = (gris - 128) * 2 + 128; // el navegador limita a 0-255
-  }
-  x.putImageData(imagen, 0, 0);
-}
-
-// Tres formas de mirar cada cuadro. Se van turnando, de la mas rapida a la mas fuerte.
+// Tres formas de mirar el centro del recuadro. Se turnan, de la mas rapida a la mas fuerte.
 const MODOS = [
-  { aumento: 1, franja: 1, contraste: false },
-  { aumento: 1, franja: 1, contraste: true },
-  { aumento: 2, franja: 0.4, contraste: true },
+  { aumento: 1, ancho: 1, alto: 0.5, contraste: false },
+  { aumento: 1, ancho: 1, alto: 0.5, contraste: true },
+  { aumento: 2, ancho: 0.6, alto: 0.25, contraste: true },
 ];
 
-// Recorta solo lo que se ve en el recuadro: menos imagen que revisar, lectura mas rapida.
-function recortar(video, { aumento, franja, contraste }) {
+// Recorta solo la parte que interesa: menos pixeles, menos trabajo y menos calor.
+function recortar(video, modo) {
   const { videoWidth: vw, videoHeight: vh, clientWidth: w, clientHeight: h } = video;
   if (!vw || !w) return null;
-  const escala = Math.max(w / vw, h / vh), ancho = Math.round(w / escala), alto = Math.round((h / escala) * franja);
-  lienzo.width = ancho * aumento; lienzo.height = alto * aumento;
-  pincel.imageSmoothingQuality = "high";
-  pincel.drawImage(video, (vw - ancho) / 2, (vh - alto) / 2, ancho, alto, 0, 0, lienzo.width, lienzo.height);
-  if (contraste) masContraste(lienzo, pincel);
-  return lienzo;
+  const escala = Math.max(w / vw, h / vh);
+  const ancho = Math.round((w / escala) * modo.ancho), alto = Math.round((h / escala) * modo.alto);
+  const reducir = Math.min(modo.aumento, 1300 / ancho); // nunca mas de 1300 px de ancho
+  const a = Math.round(ancho * reducir), b = Math.round(alto * reducir);
+  if (lienzo.width !== a || lienzo.height !== b) { lienzo.width = a; lienzo.height = b; }
+  pincel.drawImage(video, (vw - ancho) / 2, (vh - alto) / 2, ancho, alto, 0, 0, a, b);
+  return pincel.getImageData(0, 0, a, b);
 }
 
-async function leerCuadros(detector, mia) {
-  let turno = 0, dudoso = "";
+async function leerCuadros(mia) {
+  let turno = 0, dudoso = "", ultimaLectura = Date.now();
   while (transmision === mia) {
+    const inicio = performance.now();
     try {
-      const imagen = recortar($("video"), MODOS[turno++ % MODOS.length]);
-      const [hallado] = imagen ? await detector.detect(imagen) : [];
-      if (hallado && transmision === mia) {
-        const codigo = hallado.rawValue;
+      const modo = MODOS[turno++ % MODOS.length], imagen = recortar($("video"), modo);
+      const codigo = imagen ? await leerImagen(imagen, modo.contraste) : null;
+      if (codigo && transmision === mia) {
+        ultimaLectura = Date.now();
         // Un codigo que no esta en la lista puede ser una mala lectura: se confirma dos veces.
         if (buscarCodigo(codigo) || codigo === dudoso) alLeer(codigo);
         dudoso = codigo;
       }
     } catch (e) { if (transmision === mia) fallo(e); return; }
-    await new Promise((r) => setTimeout(r, 30));
+    if (transmision === mia && Date.now() - ultimaLectura > 60000) {
+      detener(); return avisar("Cerré la cámara para ahorrar batería. Tocá Escanear para seguir.");
+    }
+    // Descansar al menos lo mismo que se trabajo: en celulares lentos baja el ritmo solo.
+    await new Promise((r) => setTimeout(r, Math.max(80, performance.now() - inicio)));
   }
 }
 
@@ -217,19 +221,20 @@ $("foto").onchange = async () => {
   if (!archivo) return;
   detener(); avisar("Leyendo la foto…");
   try {
-    const foto = await createImageBitmap(archivo), detector = await obtenerDetector();
-    let hallado;
+    const foto = await createImageBitmap(archivo);
+    let codigo = null;
     for (const lado of [1600, 3000, 900]) {
       const escala = Math.min(1, lado / Math.max(foto.width, foto.height));
       const c = document.createElement("canvas");
       c.width = foto.width * escala; c.height = foto.height * escala;
-      c.getContext("2d").drawImage(foto, 0, 0, c.width, c.height);
-      [hallado] = await detector.detect(c);
-      if (!hallado) { masContraste(c, c.getContext("2d")); [hallado] = await detector.detect(c); }
-      if (hallado) break;
+      const x = c.getContext("2d", { willReadFrequently: true });
+      x.drawImage(foto, 0, 0, c.width, c.height);
+      for (const contraste of [false, true])
+        codigo = codigo || await leerImagen(x.getImageData(0, 0, c.width, c.height), contraste);
+      if (codigo) break;
     }
     ultimo = "";
-    if (hallado) alLeer(hallado.rawValue); else avisar("No se ve el código en la foto. Acercate un poco y que no salga movida.", true);
+    if (codigo) alLeer(codigo); else avisar("No se ve el código en la foto. Acercate un poco y que no salga movida.", true);
   } catch (e) { console.error(e); avisar("No se pudo leer la foto. Buscá el producto por nombre.", true); }
   $("foto").value = "";
 };
